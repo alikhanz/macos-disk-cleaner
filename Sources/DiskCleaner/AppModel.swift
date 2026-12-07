@@ -30,6 +30,11 @@ struct DeletionRequest: Identifiable {
     let permanently: Bool
     /// The scan the items come from; the request is void once another scan replaces it.
     let root: DirNode
+    /// Ask Finder to move the items to the Trash (it requests Touch ID or a password): used for
+    /// objects macOS did not let this app change.
+    var viaFinder = false
+    /// For a Finder request: the user had chosen permanent deletion.
+    var wasPermanent = false
 
     var totalSize: Int64 { items.reduce(0) { $0 + $1.size } }
 }
@@ -251,6 +256,12 @@ final class AppModel {
         let selected = DebugArguments.values(for: "--debug-select")
         if !selected.isEmpty {
             selection = Set(selected.map(EntryID.init))
+        }
+        if let delay = DebugArguments.values(for: "--debug-rescan-after").first.flatMap(Double.init) {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(delay))
+                self?.rescan()
+            }
         }
         if ProcessInfo.processInfo.arguments.contains("--debug-delete") {
             requestDeletion(permanently: ProcessInfo.processInfo.arguments.contains("--debug-permanent"))
@@ -479,6 +490,16 @@ final class AppModel {
                                           permanently: permanently, root: root)
     }
 
+    /// Shown after the Finder sheet closes (two modal windows cannot be shown at once).
+    private var deferredAlert: AppAlert?
+
+    func deletionSheetDismissed() {
+        if let deferred = deferredAlert {
+            deferredAlert = nil
+            alert = deferred
+        }
+    }
+
     func protectionReason(for path: String) -> String? {
         guard let root else { return "Нет результатов сканирования." }
         return DeletionPolicy.protectionReason(for: path, scanRoot: root.path,
@@ -497,15 +518,18 @@ final class AppModel {
 
         let targets = request.items.map(RemovalTarget.init)
         let mode: RemovalMode = request.permanently ? .deletePermanently : .moveToTrash
-        busyMessage = request.permanently
-            ? "Удаление \(Format.plural(targets.count, "объекта", "объектов", "объектов"))…"
-            : "Перемещение в Корзину…"
+        let viaFinder = request.viaFinder
+        busyMessage = viaFinder
+            ? "Finder перемещает в Корзину…"
+            : request.permanently
+                ? "Удаление \(Format.plural(targets.count, "объекта", "объектов", "объектов"))…"
+                : "Перемещение в Корзину…"
         quickLookURL = nil
         isDeleting = true
 
         Task {
             let outcomes = await Task.detached(priority: .userInitiated) {
-                targets.map { FileRemover.remove($0, mode: mode) }
+                viaFinder ? FinderTrash.moveToTrash(targets) : targets.map { FileRemover.remove($0, mode: mode) }
             }.value
             self.apply(outcomes, to: request)
             self.isDeleting = false
@@ -518,6 +542,7 @@ final class AppModel {
         var problems: [String] = []
         var unexpected: [String] = []
         var rescans: [DirNode] = []
+        var needAuthorization: [Entry] = []
         // Tree bookkeeping only for the tree the request came from.
         let sameTree = request.root === root
 
@@ -530,6 +555,7 @@ final class AppModel {
             guard sameTree else {
                 if case .refused(let refusal) = outcome { problems.append("• \(Format.visibleName(item.name)): \(refusal.message)") }
                 if case .failed(let message, _) = outcome { problems.append("• \(Format.visibleName(item.name)): \(message)") }
+                if case .needsAuthorization(let message) = outcome { problems.append("• \(Format.visibleName(item.name)): \(message)") }
                 continue
             }
             guard let parent = item.parent else { continue }
@@ -546,6 +572,8 @@ final class AppModel {
                 }
             case .trashedUnexpected:
                 break // handled above
+            case .needsAuthorization:
+                needAuthorization.append(item)
             case .refused(let refusal):
                 problems.append("• \(Format.visibleName(item.name)): \(refusal.message)")
                 switch refusal {
@@ -574,7 +602,14 @@ final class AppModel {
         treeChanged()
         refreshVolumes()
 
-        if !unexpected.isEmpty {
+        if !needAuthorization.isEmpty, let root, sameTree, !request.viaFinder {
+            // Offer Finder for exactly these items, in the same kind of sheet with the full list.
+            // Other problems, if any, are shown once that sheet closes.
+            deferredAlert = problems.isEmpty ? nil : AppAlert(title: "Не все объекты удалены",
+                                                               message: problems.prefix(10).joined(separator: "\n"))
+            deletionRequest = DeletionRequest(items: needAuthorization, permanently: false, root: root,
+                                              viaFinder: true, wasPermanent: permanently)
+        } else if !unexpected.isEmpty {
             alert = AppAlert(
                 title: "Внимание: в Корзину попал не тот объект",
                 message: "Пока объект перемещался, его путь изменился, и macOS переместила в Корзину другой объект. Ничего не удалено безвозвратно. Проверьте Корзину и верните объект (Файл → Вернуть):\n" + unexpected.map { "• " + Format.visibleName($0) }.joined(separator: "\n"))

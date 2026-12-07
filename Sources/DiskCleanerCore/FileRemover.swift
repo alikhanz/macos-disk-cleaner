@@ -79,6 +79,10 @@ public enum RemovalOutcome: Sendable, Equatable {
     case trashedUnexpected(path: String)
     /// A safety check failed before anything was changed.
     case refused(RemovalRefusal)
+    /// macOS does not let this app change the object (owned by root, locked, protected app…).
+    /// Nothing was deleted. Finder can still move it to the Trash after asking for Touch ID or an
+    /// administrator password (see `FinderTrash`).
+    case needsAuthorization(String)
     /// The operation was attempted and failed; a folder may have been emptied partially.
     case failed(message: String, stillExists: Bool)
 }
@@ -197,6 +201,13 @@ public enum FileRemover {
 
     private static func deletePermanently(_ target: RemovalTarget, _ located: Located) -> RemovalOutcome {
         let folder = located.folder
+        // Find out first whether everything can be deleted, so that a root-owned app bundle is
+        // not left half-deleted when its first protected file is reached.
+        switch preflight(located.name, in: folder) {
+        case .none: break
+        case .needsAuthorization(let reason): return .needsAuthorization(reason)
+        case .impossible(let reason): return .failed(message: reason, stillExists: true)
+        }
         let temporary = "DiskCleaner-deleting-" + String(UInt64.random(in: 0...UInt64.max), radix: 36)
 
         // Take the object out of reach of its old name, then check that it is the right one.
@@ -224,6 +235,10 @@ public enum FileRemover {
         var message = describe(failure)
         if renamed, stillExists, !renameExclusively(from: temporary, to: located.name, in: folder) {
             message += ". Остаток объекта находится под именем «\(temporary)»."
+            return .failed(message: message, stillExists: stillExists)
+        }
+        if stillExists, failure == EACCES || failure == EPERM {
+            return .needsAuthorization(message)
         }
         return .failed(message: message, stillExists: stillExists)
     }
@@ -384,8 +399,103 @@ public enum FileRemover {
             let message = nsError.localizedFailureReason ?? nsError.localizedDescription
             var info = stat()
             let stillExists = fstatat(located.folder, located.name, &info, AT_SYMLINK_NOFOLLOW) == 0
+            if stillExists, isPermissionError(nsError) {
+                return .needsAuthorization(message)
+            }
             return .failed(message: message, stillExists: stillExists)
         }
+    }
+
+    // MARK: - Permissions
+
+    enum Preflight: Equatable {
+        case needsAuthorization(String)
+        /// Not even an administrator can delete this (SIP, system immutable flags, a mounted volume).
+        case impossible(String)
+    }
+
+    private static let systemFlags = UInt32(SF_RESTRICTED | SF_NOUNLINK | SF_IMMUTABLE | SF_APPEND)
+    private static let userLockFlags = UInt32(UF_IMMUTABLE | UF_APPEND)
+
+    /// Read-only walk: can this process delete `name` (in `folder`) and everything inside it?
+    static func preflight(_ name: String, in folder: Int32) -> Preflight? {
+        var item = stat()
+        guard fstatat(folder, name, &item, AT_SYMLINK_NOFOLLOW) == 0 else { return nil }
+        if let problem = removable(item, inFolder: folder) { return problem }
+        guard (item.st_mode & S_IFMT) == S_IFDIR else { return nil }
+
+        let device = item.st_dev
+        let top = openat(folder, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        if top < 0 {
+            return errno == EACCES || errno == EPERM ? .needsAuthorization(describe(errno)) : nil
+        }
+        var pending: [Int32] = [top]
+        defer { pending.forEach { close($0) } }
+        while let directory = pending.popLast() {
+            defer { close(directory) }
+            switch entryNames(of: directory) {
+            case .failure(let error):
+                if error.code == EACCES || error.code == EPERM { return .needsAuthorization(describe(error.code)) }
+                return nil // other errors surface during the deletion itself
+            case .success(let names):
+                for child in names {
+                    var info = stat()
+                    guard fstatat(directory, child, &info, AT_SYMLINK_NOFOLLOW) == 0 else { continue }
+                    if let problem = removable(info, inFolder: directory) { return problem }
+                    guard (info.st_mode & S_IFMT) == S_IFDIR else { continue }
+                    guard info.st_dev == device else {
+                        return .impossible("Внутри смонтирован другой том. Сначала извлеките его.")
+                    }
+                    let sub = openat(directory, child, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                    if sub < 0 {
+                        if errno == EACCES || errno == EPERM { return .needsAuthorization(describe(errno)) }
+                        continue
+                    }
+                    pending.append(sub)
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Whether one object can be unlinked from the directory `folder` by this process.
+    private static func removable(_ info: stat, inFolder folder: Int32) -> Preflight? {
+        if info.st_flags & systemFlags != 0 {
+            return .impossible("Объект защищён системой (SIP или системный флаг): удалить его нельзя даже администратору.")
+        }
+        if info.st_flags & userLockFlags != 0 {
+            return .needsAuthorization("Объект заблокирован («Защита» в свойствах Finder).")
+        }
+        var folderInfo = stat()
+        guard fstat(folder, &folderInfo) == 0 else { return nil }
+        if folderInfo.st_flags & (systemFlags | userLockFlags) != 0 {
+            return .needsAuthorization("Папка, в которой он лежит, защищена от изменений.")
+        }
+        // Removing an entry needs write and search permission on its folder…
+        if faccessat(folder, ".", W_OK | X_OK, AT_EACCESS) != 0 {
+            return .needsAuthorization("Нет прав на изменение папки (владелец: \(owner(folderInfo.st_uid))).")
+        }
+        // …and, in a sticky folder such as /private/tmp, owning the entry or the folder.
+        let me = geteuid()
+        if folderInfo.st_mode & S_ISVTX != 0, info.st_uid != me, folderInfo.st_uid != me, me != 0 {
+            return .needsAuthorization("Объект принадлежит другому пользователю (\(owner(info.st_uid))).")
+        }
+        // A folder's own contents are covered by the walk: each of its children is checked against
+        // it as `folder` above (write and search, ACLs included), and listing needs read access.
+        return nil
+    }
+
+    private static func owner(_ uid: uid_t) -> String {
+        guard let entry = getpwuid(uid), let name = entry.pointee.pw_name else { return "uid \(uid)" }
+        return String(cString: name)
+    }
+
+    private static func isPermissionError(_ error: NSError) -> Bool {
+        if error.domain == NSCocoaErrorDomain,
+           [NSFileWriteNoPermissionError, NSFileReadNoPermissionError].contains(error.code) { return true }
+        if error.domain == NSPOSIXErrorDomain, error.code == Int(EACCES) || error.code == Int(EPERM) { return true }
+        if let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError { return isPermissionError(underlying) }
+        return false
     }
 
     // MARK: - Helpers

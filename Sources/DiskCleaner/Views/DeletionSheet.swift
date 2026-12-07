@@ -8,7 +8,8 @@ struct DeletionSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .top, spacing: 14) {
-                Image(systemName: request.permanently ? "exclamationmark.triangle.fill" : "trash.fill")
+                Image(systemName: request.viaFinder ? "lock.shield.fill"
+                      : request.permanently ? "exclamationmark.triangle.fill" : "trash.fill")
                     .font(.system(size: 34))
                     .foregroundStyle(request.permanently ? Color.red : Color.accentColor)
                     .frame(width: 44)
@@ -62,7 +63,8 @@ struct DeletionSheet: View {
                 Button(role: .destructive) {
                     model.performDeletion(request)
                 } label: {
-                    Text(request.permanently ? "Удалить навсегда" : "Переместить в Корзину")
+                    Text(request.viaFinder ? "Переместить через Finder"
+                         : request.permanently ? "Удалить навсегда" : "Переместить в Корзину")
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(request.permanently ? .red : .accentColor)
@@ -84,11 +86,19 @@ struct DeletionSheet: View {
     }
 
     private var title: String {
-        request.permanently ? "Удалить навсегда \(countText)?" : "Переместить в Корзину \(countText)?"
+        if request.viaFinder { return "Нужны права администратора: \(countText)" }
+        return request.permanently ? "Удалить навсегда \(countText)?" : "Переместить в Корзину \(countText)?"
     }
 
     private var explanation: String {
         let size = Format.bytes(request.totalSize)
+        if request.viaFinder {
+            var text = "macOS не дала Disk Cleaner изменить эти объекты (они принадлежат системе или администратору, заблокированы или это защищённые приложения). Ничего из них не удалено.\n\nFinder может переместить их в Корзину: он попросит Touch ID или пароль администратора, как при удалении вручную. При первом использовании macOS спросит, разрешить ли Disk Cleaner управлять Finder."
+            if request.wasPermanent {
+                text += " Объекты попадут в Корзину (\(size)): чтобы освободить место, очистите её."
+            }
+            return text
+        }
         if request.permanently {
             return "Будет удалено \(size) (по данным сканирования). Объекты не попадут в Корзину, восстановить их будет нельзя."
         }

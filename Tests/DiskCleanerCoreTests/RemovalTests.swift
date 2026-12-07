@@ -611,15 +611,39 @@ struct DiskImageTests {
         let innerBefore = snapshot(inner.mountPoint)
 
         let root = try await scan(work.root)
+        let outerBefore = snapshot(work.path("victim"))
         let outcome = FileRemover.remove(RemovalTarget(try entry(root, work.path("victim"))), mode: .deletePermanently)
-        guard case .failed(_, let stillExists) = outcome else {
+        guard case .failed(let message, let stillExists) = outcome else {
             Issue.record("unexpected \(outcome)")
             return
         }
+        // Detected before deleting anything: the folder and the mounted volume are both intact.
         #expect(stillExists)
+        #expect(message.contains("смонтирован"))
         #expect(snapshot(inner.mountPoint) == innerBefore)
-        #expect(!FileManager.default.fileExists(atPath: work.path("victim/own.bin")))
-        #expect(FileManager.default.fileExists(atPath: work.path("victim/mnt"))) // name restored
+        #expect(snapshot(work.path("victim")) == outerBefore)
+    }
+
+    @Test func trashWithoutPermissionNeedsAuthorization() async throws {
+        let work = try TempTree()
+        let image = try Image(fs: "APFS", in: work, name: "DCTrashRO")
+        defer { image.detach() }
+        let base = image.mountPoint + "/data"
+        try FileManager.default.createDirectory(atPath: base + "/ro/folder", withIntermediateDirectories: true)
+        try write(base + "/ro/file.bin")
+        try write(base + "/ro/folder/inner.bin")
+        let root = try await scan(base)
+        chmod(base + "/ro", 0o555)
+        defer { chmod(base + "/ro", 0o755) }
+        let before = snapshot(base)
+        for path in [base + "/ro/file.bin", base + "/ro/folder"] {
+            let outcome = FileRemover.remove(RemovalTarget(try entry(root, path)), mode: .moveToTrash)
+            guard case .needsAuthorization = outcome else {
+                Issue.record("\(path): \(outcome)")
+                continue
+            }
+        }
+        #expect(snapshot(base) == before)
     }
 
     @Test func movesExactlyTheSelectedItemsToTheVolumeTrash() async throws {

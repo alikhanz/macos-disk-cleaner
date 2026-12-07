@@ -23,7 +23,7 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationTitle(model.target?.title ?? "Disk Cleaner")
-        .sheet(item: $model.deletionRequest) { request in
+        .sheet(item: $model.deletionRequest, onDismiss: { model.deletionSheetDismissed() }) { request in
             DeletionSheet(request: request)
         }
         .alert(item: $model.alert) { alert in

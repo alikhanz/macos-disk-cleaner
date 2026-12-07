@@ -30,6 +30,8 @@
 	<true/>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Disk Cleaner просит Finder переместить в Корзину объекты, для удаления которых нужны права администратора. Finder при этом запросит Touch ID или пароль.</string>
 	<key>NSDesktopFolderUsageDescription</key>
 	<string>Disk Cleaner анализирует, сколько места занимают файлы на Рабочем столе.</string>
 	<key>NSDocumentsFolderUsageDescription</key>
