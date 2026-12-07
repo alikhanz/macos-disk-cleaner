@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>ru</string>
+	<key>CFBundleDisplayName</key>
+	<string>Disk Cleaner</string>
+	<key>CFBundleExecutable</key>
+	<string>DiskCleaner</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIdentifier</key>
+	<string>local.diskcleaner.DiskCleaner</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Disk Cleaner</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.utilities</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>15.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Disk Cleaner анализирует, сколько места занимают файлы на Рабочем столе.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Disk Cleaner анализирует, сколько места занимают ваши документы.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Disk Cleaner анализирует, сколько места занимают загрузки.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Disk Cleaner анализирует занятое место на внешних дисках.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Disk Cleaner анализирует занятое место на сетевых дисках.</string>
+</dict>
+</plist>
